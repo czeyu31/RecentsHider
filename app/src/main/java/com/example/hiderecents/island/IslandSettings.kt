@@ -51,6 +51,13 @@ object IslandSettings {
     /** 岛上是否显示进度条 */
     var tempProgress by mutableStateOf(true)
 
+    // ---------------- 文件传输岛
+    /** 文件传输时是否上岛（接收/发送进度） */
+    var transferEnabled by mutableStateOf(false)
+    var transferArt by mutableStateOf("totem")
+    var transferTint by mutableStateOf("theme")
+    var transferProgress by mutableStateOf(true)
+
     // ---------------- 通用
     /** 上岛方式：auto（按系统能力）/ live（实时更新）/ v3（澎湃 3 焦点通知 V3）/ std（标准实时活动） */
     var mode by mutableStateOf("auto")
@@ -95,6 +102,11 @@ object IslandSettings {
         tempTint = p.getString("island_temp_tint", "theme") ?: "theme"
         tempProgress = p.getBoolean("island_temp_progress", true)
 
+        transferEnabled = p.getBoolean("island_transfer_on", false)
+        transferArt = p.getString("island_transfer_art", "totem") ?: "totem"
+        transferTint = p.getString("island_transfer_tint", "theme") ?: "theme"
+        transferProgress = p.getBoolean("island_transfer_progress", true)
+
         mode = p.getString("island_mode", "auto") ?: "auto"
         updateIntervalMs = p.getLong("island_update_ms", 1_000L)
         expandDurationMs = p.getLong("island_expand_ms", 4_000L)
@@ -128,6 +140,10 @@ object IslandSettings {
             .putString("island_temp_art", tempArt)
             .putString("island_temp_tint", tempTint)
             .putBoolean("island_temp_progress", tempProgress)
+            .putBoolean("island_transfer_on", transferEnabled)
+            .putString("island_transfer_art", transferArt)
+            .putString("island_transfer_tint", transferTint)
+            .putBoolean("island_transfer_progress", transferProgress)
             .putString("island_mode", mode)
             .putLong("island_update_ms", updateIntervalMs)
             .putLong("island_expand_ms", expandDurationMs)

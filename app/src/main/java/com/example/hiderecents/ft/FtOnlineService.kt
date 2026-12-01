@@ -98,6 +98,8 @@ class FtOnlineService : Service() {
         isServiceAlive = false
         watchdogRunning = false
         FtOnline.onReceived = null
+        FtOnline.onReceiveStart = null
+        FtOnline.onReceiveProgress = null
         super.onDestroy()
     }
 

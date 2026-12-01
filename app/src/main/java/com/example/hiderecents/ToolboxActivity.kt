@@ -64,8 +64,9 @@ class ToolboxActivity : DshActivity() {
                         tools = tools,
                         onBack = { closePanel() },
                         onOpenSettings = {
-                            readPrefs()
-                            showSettings = true
+                            startActivity(Intent(this@ToolboxActivity, SettingsActivity::class.java))
+                            @Suppress("DEPRECATION")
+                            overridePendingTransition(R.anim.enter_right_to_left, 0)
                         },
                         onReorder = { from, to ->
                             if (from in tools.indices && to in tools.indices && from != to) {
@@ -75,23 +76,6 @@ class ToolboxActivity : DshActivity() {
                         },
                         onReorderSettled = { persistOrder() },
                     )
-
-                    if (showSettings) {
-                        SettingsDialog(
-                            theme = appTheme,
-                            keepAlive = keepAlive,
-                            statusNotification = statusNotification,
-                            excludeFromRecents = excludeFromRecents,
-                            hiddenCount = hiddenCount,
-                            hideGuard = hideGuard,
-                            onThemeChange = { setTheme(it) },
-                            onToggleKeepAlive = { applyKeepAlive(it) },
-                            onToggleNotification = { applyStatusNotification(it) },
-                            onToggleExclude = { applyExcludeFromRecents(it) },
-                            onHideGuardChange = { applyHideGuard(it) },
-                            onDismiss = { showSettings = false },
-                        )
-                    }
                 }
             }
         }
@@ -202,9 +186,6 @@ class ToolboxActivity : DshActivity() {
 
     private fun open(target: Class<*>) {
         startActivity(Intent(this, target))
-        // 工具页进场同样用纯位移 220ms，与返回的 slide_right 对称
-        @Suppress("DEPRECATION")
-        overridePendingTransition(R.anim.enter_right_to_left, 0)
     }
 
     // ------------------------------------------------------------------ 设置
@@ -278,9 +259,6 @@ class ToolboxActivity : DshActivity() {
         if (isTaskRoot) {
             startActivity(Intent(this, MainActivity::class.java))
         }
-        // 返回时当前页向右抽离（入场动画设 0，目标页不动），与点进去的 slide_left 方向相反
-        @Suppress("DEPRECATION")
-        overridePendingTransition(0, R.anim.slide_right)
         finish()
         // 同理：退出不覆盖转场，与其它页面一致（系统默认向右滑出）。
     }

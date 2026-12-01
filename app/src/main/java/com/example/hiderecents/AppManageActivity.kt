@@ -300,9 +300,6 @@ class AppManageActivity : DshActivity() {
         if (isTaskRoot) {
             startActivity(Intent(this, ToolboxActivity::class.java))
         }
-        // 返回时当前页向右抽离（入场动画设 0，目标页不动），与点进去的 slide_left 方向相反
-        @Suppress("DEPRECATION")
-        overridePendingTransition(0, R.anim.slide_right)
         finish()
     }
 

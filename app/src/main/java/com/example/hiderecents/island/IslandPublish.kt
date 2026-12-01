@@ -40,6 +40,9 @@ object IslandPublish {
     /** 温度岛该用哪个槽位：和心率岛互补 */
     fun tempId(): Int = if (IslandSettings.tempPriority) slotBase else slotBase + 1
 
+    /** 文件传输岛该用哪个槽位：排在心率岛、温度岛之后，不会盖掉它们 */
+    fun transferId(): Int = slotBase + 2
+
     private fun remember(id: Int) {
         usedSlots += id
     }
@@ -55,6 +58,7 @@ object IslandPublish {
         usedSlots.clear()
         cancel(context, slotBase)
         cancel(context, slotBase + 1)
+        cancel(context, slotBase + 2)
     }
 
     /**
@@ -67,6 +71,7 @@ object IslandPublish {
      */
     const val PIC_HEART = "miui.focus.pic_heart"
     const val PIC_TEMP = "miui.focus.pic_thermo"
+    const val PIC_TRANSFER = "miui.focus.pic_transfer"
 
     private const val CHANNEL = "island_ops"
 
@@ -114,11 +119,14 @@ object IslandPublish {
         actions: List<Pair<String, PendingIntent>> = emptyList(),
         order: Int = 0,
         priority: Int = 1,
+        /** 通知小图标与岛上图案：默认按 heart 走心率/温度，文件传输显式传自己那张 */
+        smallIcon: Int = if (heart) R.drawable.ic_heart else R.drawable.ic_thermo,
+        picKey: String = if (heart) PIC_HEART else PIC_TEMP,
     ) {
         ensureChannel(context)
         remember(id)
         val builder = NotificationCompat.Builder(context, CHANNEL)
-            .setSmallIcon(if (heart) R.drawable.ic_heart else R.drawable.ic_thermo)
+            .setSmallIcon(smallIcon)
             .setContentTitle(title)
             .setContentText(content)
             .setOngoing(true)
@@ -132,7 +140,6 @@ object IslandPublish {
         if (actionLabel != null && actionIntent != null) builder.addAction(0, actionLabel, actionIntent)
         actions.forEach { (label, pi) -> builder.addAction(0, label, pi) }
 
-        val picKey = if (heart) PIC_HEART else PIC_TEMP
         val n = builder.build()
         n.extras.putBoolean("android.requestPromotedOngoing", true)
         n.extras.putCharSequence("android.shortCriticalText", rightText)
@@ -146,10 +153,7 @@ object IslandPublish {
                 runCatching {
                     putParcelable(
                         picKey,
-                        android.graphics.drawable.Icon.createWithResource(
-                            context,
-                            if (heart) R.drawable.ic_heart else R.drawable.ic_thermo,
-                        ),
+                        android.graphics.drawable.Icon.createWithResource(context, smallIcon),
                     )
                 }
             },

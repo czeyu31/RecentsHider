@@ -38,6 +38,7 @@ object AppInit {
             Log.d(TAG, "Shizuku permission result: $shizukuPermissionGranted")
             if (shizukuPermissionGranted) {
                 bindService(context)
+                GameAnimationSpeed.ensureApplied(context)
             }
         }
 
@@ -71,6 +72,7 @@ object AppInit {
             if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
                 shizukuPermissionGranted = true
                 bindService(context)
+                GameAnimationSpeed.ensureApplied(context)
             } else {
                 Shizuku.requestPermission(1001)
             }

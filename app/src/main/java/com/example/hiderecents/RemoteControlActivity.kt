@@ -57,6 +57,8 @@ class RemoteControlActivity : DshActivity() {
     private var adbTarget by mutableStateOf("")
     private var adbCode by mutableStateOf("")
     private var adbStatus by mutableStateOf("")
+    /** 连接地址（无线调试主端口），与配对地址分开：配对端口≠连接端口。 */
+    private var adbConnectTarget by mutableStateOf("")
     private val devices = androidx.compose.runtime.mutableStateListOf<Pair<String, String>>()
     private val seenAt = mutableMapOf<String, Long>()
 
@@ -76,6 +78,8 @@ class RemoteControlActivity : DshActivity() {
         val theme = AppTheme.fromPref(prefs.getString("ui_theme", null))
         applyDshSystemBars(theme)
         ip = prefs.getString(KEY_LAST_IP, "") ?: ""
+        adbTarget = prefs.getString(KEY_ADB_PAIR, "") ?: ""
+        adbConnectTarget = prefs.getString(KEY_ADB_CONNECT, "") ?: ""
 
         viewer = RcViewer(
             onState = { text -> status = text },
@@ -191,6 +195,7 @@ class RemoteControlActivity : DshActivity() {
                         videoHeight = videoH,
                         audioState = viewerAudio,
                         adbTarget = adbTarget,
+                        adbConnectTarget = adbConnectTarget,
                         adbCode = adbCode,
                         adbStatus = adbStatus,
                     ),
@@ -204,36 +209,67 @@ class RemoteControlActivity : DshActivity() {
                         requestCapture()
                     },
                     onAdbTargetChange = { adbTarget = it },
+                    onAdbConnectTargetChange = { adbConnectTarget = it },
                     onAdbCodeChange = { adbCode = it },
                     onAdbPair = {
-                        val target = adbTarget.trim()
+                        val pairTarget = adbTarget.trim()
                         val code = adbCode.trim()
-                        if (target.isEmpty() || code.isEmpty()) {
+                        if (pairTarget.isEmpty() || code.isEmpty()) {
                             adbStatus = "先填配对地址和六位码"
                         } else {
                             adbStatus = "配对中…"
                             Thread {
-                                val host = target.substringBefore(':')
-                                val port = target.substringAfter(':', "0").toIntOrNull() ?: 0
-                                val r = runCatching {
+                                val phost = pairTarget.substringBefore(':')
+                                val pport = pairTarget.substringAfter(':', "0").toIntOrNull() ?: 0
+                                val pr = runCatching {
                                     kotlinx.coroutines.runBlocking {
                                         com.example.hiderecents.rc.AdbBridge.pair(
-                                            this@RemoteControlActivity, host, port, code,
+                                            this@RemoteControlActivity, phost, pport, code,
                                         )
                                     }
                                 }
+                                val connectTarget = adbConnectTarget.trim()
+                                var text = "配对 " + if (pr.isSuccess) "成功" else {
+                                    "失败：" + (pr.exceptionOrNull()?.message ?: "")
+                                }
+                                // 配对成功后，若填了「连接地址（主端口）」就自动建立会话并验证
+                                if (pr.isSuccess && connectTarget.isNotEmpty()) {
+                                    val chost = connectTarget.substringBefore(':')
+                                    val cport = connectTarget.substringAfter(':', "0").toIntOrNull() ?: 0
+                                    val cr = runCatching {
+                                        kotlinx.coroutines.runBlocking {
+                                            com.example.hiderecents.rc.AdbBridge.connect(
+                                                this@RemoteControlActivity, chost, cport,
+                                            )
+                                            com.example.hiderecents.rc.AdbBridge.verify(this@RemoteControlActivity)
+                                        }
+                                    }
+                                    val v = cr.getOrNull()
+                                    text += if (cr.isSuccess && v?.first == true) {
+                                        " · 已连接并验证（" + (v?.second ?: "") + "）"
+                                    } else {
+                                        " · 连接失败：" + (cr.exceptionOrNull()?.message ?: "检查连接地址")
+                                    }
+                                } else if (pr.isSuccess) {
+                                    text += "，请填连接地址后点连接"
+                                }
+                                val save = text.contains("已连接并验证")
                                 runOnUiThread {
-                                    adbStatus = "配对 " + if (r.isSuccess) "成功" else {
-                                        "失败：" + (r.exceptionOrNull()?.message ?: "")
+                                    adbStatus = text
+                                    if (save) {
+                                        prefs.edit()
+                                            .putString(KEY_ADB_PAIR, pairTarget)
+                                            .putString(KEY_ADB_CONNECT, connectTarget)
+                                            .apply()
                                     }
                                 }
                             }.start()
                         }
                     },
                     onAdbConnect = {
-                        val target = adbTarget.trim()
+                        val target = adbConnectTarget.trim().ifEmpty { adbTarget.trim() }
                         if (target.isEmpty()) {
-                            adbStatus = "先填被控端地址"
+                            adbStatus = "先填连接地址"
                         } else {
                             adbStatus = "连接中…"
                             Thread {
@@ -244,13 +280,23 @@ class RemoteControlActivity : DshActivity() {
                                         com.example.hiderecents.rc.AdbBridge.connect(
                                             this@RemoteControlActivity, host, port,
                                         )
+                                        com.example.hiderecents.rc.AdbBridge.verify(this@RemoteControlActivity)
                                     }
                                 }
+                                val v = r.getOrNull()
+                                val ok = r.isSuccess && v?.first == true
+                                val pairSaved = adbTarget.trim()
                                 runOnUiThread {
-                                    adbStatus = "连接 " + if (r.isSuccess) {
-                                        "成功：" + (r.getOrNull() ?: "")
+                                    adbStatus = if (ok) {
+                                        "连接并验证成功：" + (v?.second ?: "")
                                     } else {
-                                        "失败：" + (r.exceptionOrNull()?.message ?: "")
+                                        "连接失败：" + (r.exceptionOrNull()?.message ?: v?.second ?: "")
+                                    }
+                                    if (ok) {
+                                        prefs.edit()
+                                            .putString(KEY_ADB_PAIR, pairSaved)
+                                            .putString(KEY_ADB_CONNECT, target)
+                                            .apply()
                                     }
                                 }
                             }.start()
@@ -640,6 +686,9 @@ class RemoteControlActivity : DshActivity() {
     private companion object {
         const val REQUEST_CAPTURE = 4201
         const val KEY_LAST_IP = "rc_last_ip"
+        /** 无线调试：配对地址（IP:配对端口）与连接地址（IP:主端口）分开存。 */
+        const val KEY_ADB_PAIR = "rc_adb_pair"
+        const val KEY_ADB_CONNECT = "rc_adb_connect"
         /** 中继带宽只有 30 Mbps，留出余量给突发和重传。 */
         const val MAX_LONG_SIDE = 2560
     }

@@ -560,7 +560,7 @@ class HeartRateService : Service() {
             chip = right,
             // 心率没有「百分之多少」，-1 不放进度条
             progressPct = -1,
-            heart = true,
+            kind = IslandStandard.Kind.HEART,
             // 录制中让系统的计时器自己走
             sinceMs = if (recActive) System.currentTimeMillis() - recElapsedSec() * 1000L else null,
             contentIntent = IslandPublish.intentFor(this, HeartRateActivity::class.java, requestCode = 31),

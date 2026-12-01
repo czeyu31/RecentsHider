@@ -76,6 +76,11 @@
             android:name=".MainActivity"
             android:launchMode="singleTop" />
 
+        <!-- 首次启动引导（Onboarding） -->
+        <activity
+            android:name=".OnboardingActivity"
+            android:exported="false" />
+
         <service
             android:name=".HiddenGuardService"
             android:exported="false"
@@ -88,11 +93,16 @@
         <activity
             android:name=".ToolboxActivity" />
 
+        <!-- 设置（独立整页） -->
+        <activity android:name=".SettingsActivity" />
+
         <activity
             android:name=".RemoteControlActivity"
             android:supportsPictureInPicture="true"
             android:resizeableActivity="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|layoutDirection" />
+
+        <!-- 无线调试：用系统「无线调试」配对拿 adb shell，作为 Shizuku 之外的第二条 shell 来源 -->
 
         <!-- 手机远控的被控端：持有 MediaProjection 采集并推流，同时接收触控与画质指令 -->
         <service
@@ -290,6 +300,16 @@
         <receiver
             android:name=".ApkInstallReceiver"
             android:exported="false" />
+
+        <!-- 无线调试配对：前台服务发通知（RemoteInput 输入配对码）+ mDNS 自动发现端口 -->
+        <service
+            android:name=".WirelessPairingService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="wireless_adb_pairing" />
+        </service>
 
     </application>
 

@@ -106,7 +106,7 @@ fun IslandSettingsScreen(
     val buttonSupported = IslandPublish.liveUpdatesSupported() || IslandSettings.mode == "std"
 
     // 分类栏：通用在最前，后面按岛排。加新岛就在这里加一项、再加一个分支
-    val tabs = listOf("通用", "心率岛", "温度岛")
+    val tabs = listOf("通用", "心率岛", "温度岛", "文件传输")
     val scope = rememberCoroutineScope()
     val settle = remember { Animatable(0f) }
     var page by remember { mutableStateOf(0) }
@@ -228,6 +228,7 @@ fun IslandSettingsScreen(
                 PageLayer(offsetPx = shift) { GeneralTab(onChange, onTest) }
                 PageLayer(offsetPx = w + shift) { HeartTab(onChange, buttonSupported) }
                 PageLayer(offsetPx = 2 * w + shift) { TempTab(onChange, buttonSupported, blockTop, tempScroll) }
+                PageLayer(offsetPx = 3 * w + shift) { FileTab(onChange) }
             }
         }
     }
@@ -800,6 +801,64 @@ private fun overshoot(v: Float): Float = when {
 }
 
 /** 分组标题：左侧名称，右侧一句说明 */
+@Composable
+private fun FileTab(onChange: () -> Unit) {
+    val colors = Dsh.colors
+    val type = Dsh.type
+    val surface = Dsh.surface
+    val s = IslandSettings
+
+    fun set(block: () -> Unit) {
+        block()
+        onChange()
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 16.dp),
+    ) {
+        Section("ISLAND LOOK · 外观", "图案与岛色")
+        DshPanel(
+            Modifier.fillMaxWidth(),
+            contentPadding = if (surface.hasPanels) PaddingValues(horizontal = 14.dp) else PaddingValues(0.dp),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                Text("岛上的图案", style = type.rowTitle, color = colors.ink)
+                Spacer(Modifier.height(10.dp))
+                ArtPicker(s.transferArt, s.transferTint) { set { s.transferArt = it } }
+            }
+            DshDivider()
+            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                Text("岛色", style = type.rowTitle, color = colors.ink)
+                Spacer(Modifier.height(10.dp))
+                TintPicker(s.transferTint) { set { s.transferTint = it } }
+            }
+            DshDivider()
+            SwitchRow("显示岛上进度条", "关掉只留文件名与百分比", s.transferProgress) {
+                set { s.transferProgress = it }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Section("TRANSFER ISLAND · 文件传输", "独立岛")
+        DshPanel(
+            Modifier.fillMaxWidth(),
+            contentPadding = if (surface.hasPanels) PaddingValues(horizontal = 14.dp) else PaddingValues(0.dp),
+        ) {
+            SwitchRow("文件传输上岛", "接收/发送文件时显示文件名与进度", s.transferEnabled) {
+                set { s.transferEnabled = it }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Text(
+            "开启后，传输进行中会在岛上显示「正在接收/发送 + 文件名 + 百分比」，接收与发送都算；结束或关闭即撤岛。",
+            style = type.caption,
+            color = colors.inkFaint,
+        )
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
 @Composable
 private fun Section(title: String, trailing: String) {
     val colors = Dsh.colors

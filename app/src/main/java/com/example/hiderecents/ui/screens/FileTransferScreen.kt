@@ -669,9 +669,6 @@ private fun TasksSection(
 ) {
     val colors = Dsh.colors
     val type = Dsh.type
-    val surface = Dsh.surface
-    val dimens = Dsh.dimens
-    val shape = RoundedCornerShape(dimens.panelRadius)
 
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -685,36 +682,71 @@ private fun TasksSection(
         if (tasks.isEmpty()) {
             HintRow(text = "还没有传输任务，选择文件或接收一个链接开始")
         } else {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .then(
-                        if (surface.hasPanels) {
-                            Modifier
-                                .clip(shape)
-                                .background(
-                                    brush = Brush.verticalGradient(
-                                        listOf(colors.panelTop, colors.panelBottom),
-                                    ),
-                                )
-                                .border(1.dp, colors.hairline, shape)
-                        } else {
-                            Modifier
-                        },
-                    ),
-            ) {
-                tasks.forEachIndexed { index, task ->
-                    if (index > 0) {
-                        DshDivider(Modifier.padding(horizontal = if (surface.hasPanels) 14.dp else 0.dp))
-                    }
-                    TaskRow(
-                        task = task,
-                        canOpen = task.filePath.isNotEmpty() &&
-                            (task.status == TaskStatus.COMPLETED || task.status == TaskStatus.INSTALLED),
-                        onOpen = { onOpenTaskFile(task) },
-                    )
-                }
+            // 发送和接收分开放：混在一起看不出哪条是发、哪条是收
+            val sends = tasks.filter { it.isSend }
+            val receives = tasks.filterNot { it.isSend }
+            if (sends.isNotEmpty()) {
+                GroupLabel("发送")
+                Spacer(Modifier.height(8.dp))
+                TaskPanel(sends, onOpenTaskFile)
             }
+            if (sends.isNotEmpty() && receives.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+            }
+            if (receives.isNotEmpty()) {
+                GroupLabel("接收")
+                Spacer(Modifier.height(8.dp))
+                TaskPanel(receives, onOpenTaskFile)
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupLabel(text: String) {
+    Text(
+        text = text,
+        style = Dsh.type.caption,
+        color = Dsh.colors.inkFaint,
+        modifier = Modifier.padding(start = 2.dp),
+    )
+}
+
+@Composable
+private fun TaskPanel(tasks: List<TransferTaskItem>, onOpenTaskFile: (TransferTaskItem) -> Unit) {
+    val colors = Dsh.colors
+    val surface = Dsh.surface
+    val dimens = Dsh.dimens
+    val shape = RoundedCornerShape(dimens.panelRadius)
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .then(
+                if (surface.hasPanels) {
+                    Modifier
+                        .clip(shape)
+                        .background(
+                            brush = Brush.verticalGradient(
+                                listOf(colors.panelTop, colors.panelBottom),
+                            ),
+                        )
+                        .border(1.dp, colors.hairline, shape)
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        tasks.forEachIndexed { index, task ->
+            if (index > 0) {
+                DshDivider(Modifier.padding(horizontal = if (surface.hasPanels) 14.dp else 0.dp))
+            }
+            TaskRow(
+                task = task,
+                canOpen = task.filePath.isNotEmpty() &&
+                    (task.status == TaskStatus.COMPLETED || task.status == TaskStatus.INSTALLED),
+                onOpen = { onOpenTaskFile(task) },
+            )
         }
     }
 }

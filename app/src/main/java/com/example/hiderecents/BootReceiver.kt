@@ -31,6 +31,11 @@ class BootReceiver : BroadcastReceiver() {
                 Log.d(TAG, "KeepAliveService started after boot")
             }
 
+            // 游戏动画速度是临时 debug 属性，重启后会失效；按保存状态尝试重新应用
+            if (prefs.getBoolean("game_animation_speed_enabled", false)) {
+                Thread { GameAnimationSpeed.ensureApplied(context) }.start()
+            }
+
             val autoProtect = prefs.getBoolean("a11y_auto_protect", false)
             if (!autoProtect) {
                 Log.d(TAG, "Auto-protect disabled, skipping")

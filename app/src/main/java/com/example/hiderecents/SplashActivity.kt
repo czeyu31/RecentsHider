@@ -113,10 +113,10 @@ class SplashActivity : AppCompatActivity() {
         AppInit.startPreInit(this)
 
         Handler(Looper.getMainLooper()).postDelayed({
-            startActivity(Intent(this, MainActivity::class.java))
+            val onboardingDone = prefs.getBoolean("onboarding_done", false)
+            val target = if (onboardingDone) MainActivity::class.java else OnboardingActivity::class.java
+            startActivity(Intent(this, target))
             finish()
-            @Suppress("DEPRECATION")
-            overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
         }, 2000)
     }
 

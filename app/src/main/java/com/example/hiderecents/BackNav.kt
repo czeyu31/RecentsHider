@@ -19,8 +19,6 @@ fun Activity.dshGoBack() {
         runCatching { startActivity(intent) }
     }
     finish()
-    @Suppress("DEPRECATION")
-    overridePendingTransition(0, R.anim.slide_right)
 }
 
 /**

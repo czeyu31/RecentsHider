@@ -76,6 +76,7 @@ data class RcUiState(
     val devices: List<Pair<String, String>> = emptyList(),
     val audioState: String = "未连接",
     val adbTarget: String = "",
+    val adbConnectTarget: String = "",
     val adbCode: String = "",
     val adbStatus: String = "",
     val peerName: String = "",
@@ -98,6 +99,7 @@ fun RemoteControlScreen(
     onTestInject: () -> Unit,
     onTestScrcpy: () -> Unit,
     onAdbTargetChange: (String) -> Unit,
+    onAdbConnectTargetChange: (String) -> Unit,
     onAdbCodeChange: (String) -> Unit,
     onAdbPair: () -> Unit,
     onAdbConnect: () -> Unit,
@@ -203,6 +205,7 @@ fun RemoteControlScreen(
                     onTestInject = onTestInject,
                     onTestScrcpy = onTestScrcpy,
                     onAdbTargetChange = onAdbTargetChange,
+                    onAdbConnectTargetChange = onAdbConnectTargetChange,
                     onAdbCodeChange = onAdbCodeChange,
                     onAdbPair = onAdbPair,
                     onAdbConnect = onAdbConnect,
@@ -457,6 +460,7 @@ private fun ColumnScope.HostPane(
     onTestInject: () -> Unit,
     onTestScrcpy: () -> Unit,
     onAdbTargetChange: (String) -> Unit,
+    onAdbConnectTargetChange: (String) -> Unit,
     onAdbCodeChange: (String) -> Unit,
     onAdbPair: () -> Unit,
     onAdbConnect: () -> Unit,
@@ -524,6 +528,8 @@ private fun ColumnScope.HostPane(
     FieldRow("配对地址", state.adbTarget.ifEmpty { "192.168.31.123:37xxx" }, onAdbTargetChange)
     Spacer(Modifier.height(6.dp))
     FieldRow("六位码", state.adbCode.ifEmpty { "配对弹窗里的 6 位数字" }, onAdbCodeChange)
+    Spacer(Modifier.height(6.dp))
+    FieldRow("连接地址", state.adbConnectTarget.ifEmpty { "配对后无线调试主界面的 IP:端口" }, onAdbConnectTargetChange)
     Spacer(Modifier.height(6.dp))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(dimens.gapS)) {
         Box(Modifier.weight(1f)) {

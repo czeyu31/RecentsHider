@@ -72,9 +72,11 @@ object IslandV3 {
         priority: Int = 1,
         actions: List<Pair<String, android.app.PendingIntent>> = emptyList(),
         progress: Int = 50,
+        /** 小图标与 pics Bundle 里画的那张图：默认按 heart 走心率/温度 */
+        smallIcon: Int = if (heart) R.drawable.ic_heart else R.drawable.ic_thermo,
     ) {
         ensureChannel(context)
-        val iconRes = if (heart) R.drawable.ic_heart else R.drawable.ic_thermo
+        val iconRes = smallIcon
         val builder = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(iconRes)
             .setContentTitle(title)

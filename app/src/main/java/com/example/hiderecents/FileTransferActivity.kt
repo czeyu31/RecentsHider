@@ -123,6 +123,10 @@ class FileTransferActivity : DshActivity() {
     private val discoveredDevices = ConcurrentHashMap<String, DeviceInfo>()
     private var discoveryRunning = false
     private val tasks = mutableListOf<TransferTask>()
+    private var lastIslandAt = 0L
+    /** 正在接收的任务：接收进度回调来自 HTTP 线程，靠它找到要刷新的那条 */
+    @Volatile private var rxTask: TransferTask? = null
+    private var lastRxAt = 0L
     private var totalTransferBytes = 0L
 
     private var shizukuBound = false
@@ -231,6 +235,7 @@ class FileTransferActivity : DshActivity() {
         val theme = AppTheme.fromPref(themePrefs.getString("ui_theme", null))
         installPageFallback = themePrefs.getBoolean("install_page_fallback", true)
         onlineReceive = FtOnline.isOn(this)
+        com.example.hiderecents.island.IslandSettings.load(this)
         FtOnline.setOnEgressBlocked { blocked ->
             runOnUiThread { ftBlocked = blocked }
         }
@@ -308,6 +313,8 @@ class FileTransferActivity : DshActivity() {
                                 Toast.makeText(this, "在线接收已开启，离开这一页也能收文件", Toast.LENGTH_SHORT).show()
                             } else {
                                 FtOnline.onReceived = null
+                                FtOnline.onReceiveStart = null
+                                FtOnline.onReceiveProgress = null
                                 FtOnlineService.stop(this)
                                 FtOnline.stop()
                                 Toast.makeText(this, "在线接收已关闭", Toast.LENGTH_SHORT).show()
@@ -394,6 +401,15 @@ class FileTransferActivity : DshActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        // 页面退出且不走「在线接收」时，内置 HTTP 共享会停；顺手删掉为分享而拷进 cacheDir 的副本，避免囤积
+        if (!onlineReceive) {
+            runCatching {
+                val cachePath = cacheDir.canonicalPath
+                sharedFiles.values.forEach { f ->
+                    runCatching { if (f.canonicalPath.startsWith(cachePath)) f.delete() }
+                }
+            }
+        }
         // 在线接收交给服务托管，页面退出时不碰它
         FtOnline.setOnEgressBlocked(null)
         if (!onlineReceive) {
@@ -536,6 +552,35 @@ class FileTransferActivity : DshActivity() {
             )
         }
         totalTransferred = formatSize(totalTransferBytes)
+        syncTransferIsland(tasks)
+    }
+
+    /** 传输进度变化时（publishTasks 每次都会调）同步到原生岛；没有进行中的任务就撤岛。 */
+    private fun syncTransferIsland(list: List<TransferTask>) {
+        if (!com.example.hiderecents.island.IslandSettings.transferEnabled) {
+            FileTransferIsland.cancel(this)
+            return
+        }
+        val active = list.lastOrNull { it.status == "transferring" }
+        if (active == null) {
+            FileTransferIsland.cancel(this)
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastIslandAt < 700) return
+        lastIslandAt = now
+        val pct = if (active.totalSize > 0) {
+            ((active.transferred * 100) / active.totalSize).toInt()
+        } else {
+            0
+        }
+        FileTransferIsland.publish(
+            context = this,
+            fileName = active.fileName,
+            pct = pct,
+            isSend = active.isSend,
+            speedLabel = if (active.speed > 0) formatSize(active.speed) + "/s" else null,
+        )
     }
 
     private fun publishDevices() {
@@ -576,15 +621,13 @@ class FileTransferActivity : DshActivity() {
             if (p > 0) {
                 serverPort = p
                 httpServer = null
+                FtOnline.onReceiveStart = { name, size, from ->
+                    runOnUiThread { startReceiveTask(name, size, from) }
+                }
+                FtOnline.onReceiveProgress = { received -> onReceiveWire(received) }
                 FtOnline.onReceived = { file, from ->
                     runOnUiThread {
-                        addTask(
-                            file.name,
-                            from.ifEmpty { "其他设备" },
-                            false,
-                            file.length(),
-                            file.absolutePath,
-                        )
+                        finishReceiveTask(file.name, file.length(), file.absolutePath, from)
                     }
                 }
                 AppLogger.i("Online receive server on port $p")
@@ -627,6 +670,7 @@ class FileTransferActivity : DshActivity() {
 
                                 val response = JSONObject().apply {
                                     put("alias", Build.MODEL)
+                                    put("id", FtOnline.installId)
                                     put("port", serverPort)
                                     put("protocol", "http")
                                     put("version", "2.1")
@@ -650,7 +694,8 @@ class FileTransferActivity : DshActivity() {
                                     val alias = json.optString("alias", "Device")
                                     val model = json.optString("deviceModel", "")
                                     val myIps = getAllIpAddresses()
-                                    if (!myIps.contains(senderIp) && !discoveredDevices.containsKey(senderIp)) {
+                                    val fromSelf = isSelfDevice(json.optString("id"))
+                                    if (!fromSelf && !myIps.contains(senderIp) && !discoveredDevices.containsKey(senderIp)) {
                                         discoveredDevices[senderIp] = DeviceInfo(senderIp, alias, port, model, "mobile")
                                         runOnUiThread { publishDevices() }
                                     }
@@ -694,6 +739,10 @@ class FileTransferActivity : DshActivity() {
         return ips
     }
 
+    /** 发现结果里排除自己：比对设备自报的安装 id，比只比 IP 可靠（双网卡、开热点时也不会误判）。*/
+    private fun isSelfDevice(advertisedId: String): Boolean =
+        advertisedId.isNotEmpty() && advertisedId == FtOnline.installId
+
     // ------------------------------------------------------------------ 发现
 
     private fun startDiscovery() {
@@ -731,6 +780,7 @@ class FileTransferActivity : DshActivity() {
 
                 val announce = JSONObject().apply {
                     put("alias", Build.MODEL)
+                    put("id", FtOnline.installId)
                     put("port", serverPort)
                     put("protocol", "http")
                     put("version", "2.1")
@@ -761,10 +811,14 @@ class FileTransferActivity : DshActivity() {
                         socket.receive(recvPacket)
                         val msg = String(recvPacket.data, 0, recvPacket.length)
                         val senderIp = recvPacket.address.hostAddress ?: continue
-                        if (senderIp == ip) continue
+                        // 自己的广播会从别的网卡绕回来（插着卡时 255.255.255.255 走 ccmni，
+                        // 源地址不是 WiFi 那个 IP），所以要和本机所有地址比一遍，不能只比主 IP
+                        if (myIps.contains(senderIp)) continue
                         try {
                             val json = JSONObject(msg)
                             val deviceIp = json.optString("ip", senderIp)
+                            // 自报的安装 id 就是本机的 —— 双网卡、开热点时也能认出自己
+                            if (myIps.contains(deviceIp) || isSelfDevice(json.optString("id"))) continue
                             val port = json.optInt("port", 53317)
                             val alias = json.optString("alias", "Device")
                             val model = json.optString("deviceModel", "")
@@ -1341,6 +1395,61 @@ class FileTransferActivity : DshActivity() {
         updateAvailableSpace()
     }
 
+    /** 接收开始：先摆一条「接收中」的任务，任务卡片和岛上的进度都跟着它走 */
+    private fun startReceiveTask(fileName: String, size: Long, from: String) {
+        // 上一次没收尾的回调会留下永远不撤的孤儿任务，先收掉
+        tasks.filter { it.status == "transferring" && !it.isSend }.forEach { it.status = "completed" }
+        val task = TransferTask(fileName, from.ifEmpty { "其他设备" }, false, size.coerceAtLeast(0))
+        task.status = "transferring"
+        tasks.add(task)
+        rxTask = task
+        lastRxAt = 0L
+        publishTasks()
+    }
+
+    /** 接收结束：那条任务补成完成，并让岛停一帧「已接收」 */
+    private fun finishReceiveTask(fileName: String, size: Long, filePath: String, from: String) {
+        val task = tasks.lastOrNull { it.status == "transferring" && !it.isSend && it.fileName == fileName }
+            ?: tasks.lastOrNull { it.status == "transferring" && !it.isSend }
+        if (task == null) {
+            addTask(fileName, from.ifEmpty { "其他设备" }, false, size, filePath)
+        } else {
+            task.status = "completed"
+            task.transferred = size
+            task.speed = 0
+            task.filePath = filePath
+            totalTransferBytes += size
+            publishTasks()
+            updateAvailableSpace()
+        }
+        rxTask = null
+        lastRxAt = 0L
+        // 结束那几秒里点岛 = 打开刚收到的文件；文件打开不了就退回文件传输页
+        val open = filePath.takeIf { it.isNotEmpty() }?.let { com.example.hiderecents.ft.FtOnline.viewPendingIntent(this, File(it)) }
+        FileTransferIsland.finish(this, fileName, false, open)
+    }
+
+    /**
+     * 接收的真实进度：socket 上读到多少字节就更新多少。
+     *
+     * NanoHTTPD 把 body 在 parseBody 里自己读掉了，拿不到中间量，所以在连接输入流上数
+     * （见 [com.example.hiderecents.ft.WireCounter]）。回调在 HTTP 线程上，这里只改任务
+     * 字段，刷 UI 仍然扔回主线程。
+     */
+    private fun onReceiveWire(received: Long) {
+        val task = rxTask ?: return
+        val total = task.totalSize
+        if (total <= 0L) return
+        val now = System.currentTimeMillis()
+        if (now - lastRxAt < 300) return
+        val dt = now - lastRxAt
+        val prev = task.transferred
+        task.transferred = received.coerceIn(0L, total)
+        task.speed = if (dt in 1..5000) ((task.transferred - prev) * 1000 / dt).coerceAtLeast(0) else 0
+        lastRxAt = now
+        runOnUiThread { publishTasks() }
+    }
+
     private fun openTaskFile(taskId: String) {
         val task = tasks.firstOrNull { it.id == taskId } ?: return
         if (task.filePath.isEmpty()) return
@@ -1382,7 +1491,17 @@ class FileTransferActivity : DshActivity() {
         }
         Thread {
             var anyFailed = false
-            for ((_, file) in sharedFiles) {
+            // 先拍一份快照：发送过程中用户还能继续加/删文件，直接遍历会踩到并发修改
+            val batch = sharedFiles.values.toList()
+            for (file in batch) {
+                // 每个文件一条「传输中」任务：任务列表和岛上的进度都跟着它走
+                val task = TransferTask(file.name, device.alias, true, file.length())
+                task.status = "transferring"
+                task.filePath = file.absolutePath
+                runOnUiThread {
+                    tasks.add(task)
+                    publishTasks()
+                }
                 try {
                     val boundary = "----SystemTool" + System.currentTimeMillis()
                     val conn = URL("http://${device.ip}:${device.port}/")
@@ -1395,33 +1514,61 @@ class FileTransferActivity : DshActivity() {
                     conn.connectTimeout = 10000
                     conn.readTimeout = 30000
 
-                    val outputStream = conn.outputStream
-                    val writer = outputStream.bufferedWriter()
-                    writer.write("--$boundary\r\n")
-                    writer.write("Content-Disposition: form-data; name=\"file\"; filename=\"${file.name}\"\r\n")
-                    writer.write("Content-Type: application/octet-stream\r\n\r\n")
-                    writer.flush()
+                    // 必须给出确切长度：不声明长度的 HttpURLConnection 会把整个请求体先缓冲进堆，
+                    // 发大文件时直接把 256MB 的堆撑爆（表现是传输卡住 → 未捕获 OOM → 进程被杀）。
+                    val head = (
+                        "--$boundary\r\n" +
+                            "Content-Disposition: form-data; name=\"file\"; filename=\"${file.name}\"\r\n" +
+                            "Content-Type: application/octet-stream\r\n\r\n"
+                        ).toByteArray(Charsets.UTF_8)
+                    val tail = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+                    conn.setFixedLengthStreamingMode(head.size + file.length() + tail.size)
 
+                    val outputStream = conn.outputStream
+                    outputStream.write(head)
+                    var sent = 0L
+                    var lastAt = System.currentTimeMillis()
+                    var lastSent = 0L
                     file.inputStream().use { input ->
                         val buffer = ByteArray(32768)
                         var read: Int
                         while (input.read(buffer).also { read = it } != -1) {
                             outputStream.write(buffer, 0, read)
+                            sent += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastAt >= 300) {
+                                task.transferred = sent
+                                task.speed = (sent - lastSent) * 1000 / (now - lastAt)
+                                lastSent = sent
+                                lastAt = now
+                                runOnUiThread { publishTasks() }
+                            }
                         }
                     }
+                    outputStream.write(tail)
+                    outputStream.flush()
 
-                    writer.write("\r\n--$boundary--\r\n")
-                    writer.flush()
                     AppLogger.i("Send to ${device.ip}: response=${conn.responseCode}")
                     outputStream.close()
                     conn.disconnect()
+
+                    task.transferred = file.length()
+                    task.speed = 0
+                    task.status = "completed"
+                    runOnUiThread {
+                        totalTransferBytes += file.length()
+                        publishTasks()
+                        FileTransferIsland.finish(this, file.name, true)
+                    }
                 } catch (e: Exception) {
                     anyFailed = true
                     AppLogger.e("Send failed to ${device.ip}", e)
+                    runOnUiThread {
+                        tasks.remove(task)
+                        publishTasks()
+                    }
                 }
             }
-            val names = sharedFiles.values.joinToString(", ") { it.name }
-            val total = sharedFiles.values.sumOf { it.length() }
             val failed = anyFailed
             runOnUiThread {
                 Toast.makeText(this, if (failed) "发送失败" else "发送完成", Toast.LENGTH_SHORT).show()
@@ -1429,7 +1576,6 @@ class FileTransferActivity : DshActivity() {
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                     deviceSendStates = deviceSendStates - deviceKey
                 }, 3000L)
-                if (!failed) addTask(names, device.alias, true, total)
             }
         }.start()
     }
@@ -1444,6 +1590,15 @@ class FileTransferActivity : DshActivity() {
     // ------------------------------------------------------------------ HTTP 服务
 
     inner class SimpleHttpServer(port: Int) : NanoHTTPD("0.0.0.0", port) {
+
+        /** 接收进度就靠它：把连接的输入流包一层，读完多少字节都有数 */
+        private val wire = com.example.hiderecents.ft.WireCounter()
+
+        override fun createClientHandler(
+            finalAccept: java.net.Socket,
+            inputStream: java.io.InputStream,
+        ): ClientHandler = super.createClientHandler(finalAccept, wire.wrap(inputStream))
+
         override fun serve(session: IHTTPSession): Response {
             val uri = session.uri.removePrefix("/")
 
@@ -1454,34 +1609,39 @@ class FileTransferActivity : DshActivity() {
                     if (!encodedName.isNullOrEmpty()) {
                         fileName = URLDecoder.decode(encodedName, "UTF-8")
                     }
-                    val bodyFiles = HashMap<String, String>()
-                    session.parseBody(bodyFiles)
-                    val tempFile = bodyFiles["file"]
-                    if (tempFile != null) {
-                        val destFile = File(downloadDir, fileName)
-                        File(tempFile).copyTo(destFile, overwrite = true)
-                        File(tempFile).delete()
-                        runOnUiThread {
-                            addTask(
-                                fileName,
-                                session.remoteIpAddress ?: "device",
-                                false,
-                                destFile.length(),
-                                destFile.absolutePath,
+                    val from = session.remoteIpAddress ?: "device"
+                    // 先把「接收中」摆出来：body 还在传的时候任务列表和岛上就有东西可看
+                    val declared = session.headers["x-file-size"]?.toLongOrNull()
+                        ?: session.headers["content-length"]?.toLongOrNull() ?: -1L
+                    runOnUiThread { startReceiveTask(fileName, declared, from) }
+                    val base = wire.total
+                    wire.onRead = { total -> onReceiveWire(total - base) }
+                    try {
+                        val bodyFiles = HashMap<String, String>()
+                        session.parseBody(bodyFiles)
+                        val tempFile = bodyFiles["file"]
+                        if (tempFile != null) {
+                            val destFile = File(downloadDir, fileName)
+                            File(tempFile).copyTo(destFile, overwrite = true)
+                            File(tempFile).delete()
+                            runOnUiThread {
+                                finishReceiveTask(fileName, destFile.length(), destFile.absolutePath, from)
+                                Toast.makeText(this@FileTransferActivity, "收到文件: $fileName", Toast.LENGTH_SHORT).show()
+                            }
+                            if (autoInstallApk && fileName.endsWith(".apk", ignoreCase = true)) {
+                                Thread {
+                                    Thread.sleep(500)
+                                    installApkViaShizuku(destFile)
+                                }.start()
+                            }
+                            return newFixedLengthResponse(
+                                Response.Status.OK,
+                                "application/json",
+                                "{\"status\":\"ok\",\"file\":\"$fileName\"}",
                             )
-                            Toast.makeText(this@FileTransferActivity, "收到文件: $fileName", Toast.LENGTH_SHORT).show()
                         }
-                        if (autoInstallApk && fileName.endsWith(".apk", ignoreCase = true)) {
-                            Thread {
-                                Thread.sleep(500)
-                                installApkViaShizuku(destFile)
-                            }.start()
-                        }
-                        return newFixedLengthResponse(
-                            Response.Status.OK,
-                            "application/json",
-                            "{\"status\":\"ok\",\"file\":\"$fileName\"}",
-                        )
+                    } finally {
+                        wire.onRead = null
                     }
                 } catch (e: Exception) {
                     AppLogger.e("HTTP upload error", e)
@@ -1542,15 +1702,14 @@ class FileTransferActivity : DshActivity() {
                     file.name.endsWith(".txt") -> "text/plain"
                     else -> "application/octet-stream"
                 }
-                val bytes = file.readBytes()
+                // 流式返回，避免把整个文件读进内存（大文件会 OOM 直接把进程杀掉）
                 val resp = newFixedLengthResponse(
                     Response.Status.OK,
                     mime,
-                    ByteArrayInputStream(bytes),
-                    bytes.size.toLong(),
+                    file.inputStream(),
+                    file.length(),
                 )
                 resp.addHeader("Content-Disposition", "attachment; filename=\"${file.name}\"")
-                resp.addHeader("Content-Length", bytes.size.toString())
                 return resp
             }
 

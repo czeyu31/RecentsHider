@@ -57,6 +57,12 @@ object FtOnline {
     /** 收到文件后的回调，页面在前台时用来把记录插进列表。*/
     var onReceived: ((File, String) -> Unit)? = null
 
+    /** 开始收文件时的回调（文件名、对方声明的字节数、来自哪台设备）：先把「接收中」摆出来。*/
+    var onReceiveStart: ((String, Long, String) -> Unit)? = null
+
+    /** 接收过程中的回调（已收字节数）：NanoHTTPD 把 body 吞在内部，只能从连接上数出来。*/
+    var onReceiveProgress: ((Long) -> Unit)? = null
+
     /** 记住发过发现包、带过名字的对方的 IP → 设备名，通知里就不用再露 IP 了。*/
     private val peers = java.util.concurrent.ConcurrentHashMap<String, String>()
 
@@ -397,9 +403,22 @@ object FtOnline {
         startAnnounce()
     }
 
+    /** 安装唯一 id：用来在发现结果里排除「自己」（比只比 IP 可靠，双网卡时也不会误判）。*/
+    val installId: String by lazy {
+        val c = com.example.hiderecents.SilentApkInstaller.appContext
+        if (c == null) {
+            ""
+        } else {
+            val p = c.getSharedPreferences("hide_recents_prefs", android.content.Context.MODE_PRIVATE)
+            p.getString("ft_install_id", null)
+                ?: java.util.UUID.randomUUID().toString().also { p.edit().putString("ft_install_id", it).apply() }
+        }
+    }
+
     /** 本机在局域网里的「名片」：发现请求的应答和主动播报用的是同一份。*/
     private fun presenceJson(): String = JSONObject().apply {
         put("alias", Build.MODEL)
+        put("id", installId)
         put("port", port)
         put("protocol", "http")
         put("version", "2.1")
@@ -515,8 +534,18 @@ object FtOnline {
         runCatching { mgr.notify(RECEIVE_NOTIF_BASE + (receiveSeq % 50), notif) }
     }
 
-    private fun viewFileIntent(context: Context, file: File): Intent? {
-        if (!file.exists()) return null
+    /** 岛上「点一下打开」用：把收到的文件包成 PendingIntent；没有能打开的 App 时返回 null。*/
+    fun viewPendingIntent(context: Context, file: File): PendingIntent? {
+        val view = viewFileIntent(context, file) ?: return null
+        return PendingIntent.getActivity(
+            context,
+            2100 + (file.name.hashCode() and 0xFF),
+            view,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun viewFileIntent(context: Context, file: File): Intent? {        if (!file.exists()) return null
         val uri: Uri = runCatching {
             FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
         }.getOrNull() ?: return null
@@ -536,6 +565,14 @@ object FtOnline {
         private val dir: File,
         port: Int,
     ) : NanoHTTPD("0.0.0.0", port) {
+
+        /** 接收进度就靠它：把连接的输入流包一层，读完多少字节都有数 */
+        private val wire = WireCounter()
+
+        override fun createClientHandler(
+            finalAccept: java.net.Socket,
+            inputStream: java.io.InputStream,
+        ): ClientHandler = super.createClientHandler(finalAccept, wire.wrap(inputStream))
 
         override fun serve(session: IHTTPSession): Response {
             if (session.method == Method.POST) return handleUpload(session)
@@ -577,35 +614,49 @@ object FtOnline {
                 fileName = runCatching { URLDecoder.decode(encoded, "UTF-8") }.getOrDefault(fileName)
             }
             return try {
-                val dest = uniqueFile(dir, fileName)
-                val contentType = session.headers["content-type"] ?: ""
-                if (!contentType.startsWith("multipart/form-data")) {
-                    // 直接 POST 原始字节（curl -T / PowerShell -InFile 这类）也支持。
-                    // 注意：不能关闭 session 的 inputStream——关掉会把连接一起关掉，响应就发不回去了
-                    val limit = session.headers["content-length"]?.toLongOrNull() ?: -1L
-                    dest.outputStream().use { output ->
-                        copyExactly(session.inputStream, output, limit)
-                    }
-                } else {
-                    val body = HashMap<String, String>()
-                    session.parseBody(body)
-                    val temp = body["file"] ?: return fail("no file")
-                    File(temp).copyTo(dest, overwrite = true)
-                    File(temp).delete()
-                }
                 val from = peerLabel(
                     session.remoteIpAddress ?: "",
                     session.headers["user-agent"],
                     session.headers["x-device-name"],
                 )
-                onReceived?.invoke(dest, from)
-                notifyReceived(appContext, dest, from)
-                maybeAutoInstall(appContext, dest)
-                newFixedLengthResponse(
-                    Response.Status.OK,
-                    "application/json",
-                    "{\"status\":\"ok\",\"file\":\"${dest.name}\"}",
-                )
+                val declared = session.headers["x-file-size"]?.toLongOrNull()
+                    ?: session.headers["content-length"]?.toLongOrNull() ?: -1L
+                // 先定好落盘名：同名文件会被去重成「x (1)」，开始/结束两边必须用同一个名字，
+                // 否则收完那条「接收中」任务对不上、留在列表里成孤儿
+                val dest = uniqueFile(dir, fileName)
+                // body 还在传的时候就先报一声，任务列表和岛上才看得到「接收中」
+                runCatching { onReceiveStart?.invoke(dest.name, declared, from) }
+                // 从这一刻起数连接上读到的字节，换算成真实进度
+                val base = wire.total
+                val progress = onReceiveProgress
+                if (progress != null) wire.onRead = { total -> runCatching { progress(total - base) } }
+                try {
+                    val contentType = session.headers["content-type"] ?: ""
+                    if (!contentType.startsWith("multipart/form-data")) {
+                        // 直接 POST 原始字节（curl -T / PowerShell -InFile 这类）也支持。
+                        // 注意：不能关闭 session 的 inputStream——关掉会把连接一起关掉，响应就发不回去了
+                        val limit = session.headers["content-length"]?.toLongOrNull() ?: -1L
+                        dest.outputStream().use { output ->
+                            copyExactly(session.inputStream, output, limit)
+                        }
+                    } else {
+                        val body = HashMap<String, String>()
+                        session.parseBody(body)
+                        val temp = body["file"] ?: return fail("no file")
+                        File(temp).copyTo(dest, overwrite = true)
+                        File(temp).delete()
+                    }
+                    onReceived?.invoke(dest, from)
+                    notifyReceived(appContext, dest, from)
+                    maybeAutoInstall(appContext, dest)
+                    return newFixedLengthResponse(
+                        Response.Status.OK,
+                        "application/json",
+                        "{\"status\":\"ok\",\"file\":\"${dest.name}\"}",
+                    )
+                } finally {
+                    wire.onRead = null
+                }
             } catch (e: Exception) {
                 fail(e.message ?: "upload failed")
             }

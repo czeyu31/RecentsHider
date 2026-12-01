@@ -147,6 +147,7 @@ private fun HiddenAvatarGroup(
 data class HomeUiState(
     val statusText: String = "未运行",
     val statusDetail: String = "",
+    val serviceLabel: String = "",
     val connected: Boolean = false,
     val hiddenCount: Int = 0,
     val protectedCount: Int = 0,
@@ -237,7 +238,9 @@ fun HomeScreen(
             StaggeredEnter(index = 0) {
                 Column {
                     Text(
-                        text = if (surface.hasPanels) "Shizuku 服务" else "SHIZUKU 服务",
+                        text = state.serviceLabel.ifEmpty {
+                            if (surface.hasPanels) "Shizuku 服务" else "SHIZUKU 服务"
+                        },
                         style = type.label,
                         color = colors.inkFaint,
                     )

@@ -250,7 +250,7 @@ object ThermalIsland {
             // 胶囊右段只放数值：热区名在左段，重复会变成「CPU CPU 49.7℃」
             chip = right,
             progressPct = pct,
-            heart = false,
+            kind = IslandStandard.Kind.TEMP,
             // 录制中让系统的计时器自己走，不用每秒重发一个「mm:ss」
             sinceMs = if (recording) System.currentTimeMillis() - recSeconds * 1000L else null,
             overThreshold = value >= IslandSettings.tempUpCelsius,

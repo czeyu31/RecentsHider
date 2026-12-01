@@ -160,17 +160,14 @@ class MainActivity : AppCompatActivity() {
                     state = homeState,
                     onOpenToolbox = {
                         startActivity(Intent(this@MainActivity, ToolboxActivity::class.java))
-                        // 进场：纯位移（无 alpha），220ms ease-out，与返回的 slide_right 时长对称
-                        @Suppress("DEPRECATION")
-                        overridePendingTransition(R.anim.enter_right_to_left, 0)
                     },
                     onOpenAccessibility = { openAccessibility() },
                     onOpenTemperature = {
                         startActivity(Intent(this@MainActivity, TempActivity::class.java))
-                        @Suppress("DEPRECATION")
-                        overridePendingTransition(R.anim.enter_right_to_left, 0)
                     },
-                    onOpenSettings = { showSettings = true },
+                    onOpenSettings = {
+                        startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+                    },
                     onRetryShizuku = {
                         checkShizukuPermission()
                         refreshState()
@@ -179,23 +176,6 @@ class MainActivity : AppCompatActivity() {
                     onToggleNotification = { toggleNotification(it) },
                     onToggleExclude = { toggleExcludeFromRecents(it) },
                 )
-
-                if (showSettings) {
-                    SettingsDialog(
-                        theme = appTheme,
-                        keepAlive = homeState.keepAlive,
-                        statusNotification = homeState.statusNotification,
-                        excludeFromRecents = homeState.excludeFromRecents,
-                        hiddenCount = homeState.hiddenCount,
-                        hideGuard = hideGuard,
-                        onThemeChange = { setTheme(it) },
-                        onToggleKeepAlive = { toggleKeepAlive(it) },
-                        onToggleNotification = { toggleNotification(it) },
-                        onToggleExclude = { toggleExcludeFromRecents(it) },
-                        onHideGuardChange = { applyHideGuard(it) },
-                        onDismiss = { showSettings = false },
-                    )
-                }
 
                 if (showKeepAliveGuide) {
                     KeepAliveGuideDialog(
@@ -273,6 +253,18 @@ class MainActivity : AppCompatActivity() {
 
     // ------------------------------------------------------------------ 状态
 
+    private fun requestShizukuFromSettings() {
+        if (ShizukuShell.permissionGranted()) return
+        val ping = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+        if (!ping) {
+            runCatching {
+                packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")?.let { startActivity(it) }
+            }
+        } else {
+            runCatching { Shizuku.requestPermission(2101) }
+        }
+    }
+
     private fun refreshState() {
         val hidden = prefs.getStringSet("hidden_apps", emptySet()) ?: emptySet()
         val protectedServices = prefs.getStringSet("protected_a11y_services", emptySet()) ?: emptySet()
@@ -290,10 +282,20 @@ class MainActivity : AppCompatActivity() {
             ""
         }
 
+        val wirelessOn = com.example.hiderecents.rc.AdbBridge.connected || WirelessPairing.connected
         val statusText: String
         val statusDetail: String
         var connected = false
+        var serviceLabel = ""
         when {
+            // 用「无线调试」连上、Shizuku 又没就绪时：显示为可用（部分），不要报“未运行”
+            wirelessOn && !(running && shizukuPermissionGranted && serviceReady) -> {
+                connected = true
+                serviceLabel = "无线调试"
+                statusText = "已连接"
+                statusDetail = "部分功能可用：ADB 命令、静默安装、屏幕镜像等可用；隐藏/恢复最近任务、SIM 国家码等需 Shizuku 授权"
+            }
+
             !running -> {
                 statusText = "未运行"
                 statusDetail = "未检测到 Shizuku，请先在 Shizuku 中启动服务"
@@ -360,6 +362,7 @@ class MainActivity : AppCompatActivity() {
         homeState = homeState.copy(
             statusText = statusText,
             statusDetail = statusDetail,
+            serviceLabel = serviceLabel,
             connected = connected,
             hiddenCount = hidden.size,
             protectedCount = activeProtected,
@@ -812,8 +815,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun openAccessibility() {
         startActivity(Intent(this, AccessibilityManageActivity::class.java))
-        @Suppress("DEPRECATION")
-        overridePendingTransition(R.anim.enter_right_to_left, 0)
     }
 
     // ------------------------------------------------------------------ 命令通道

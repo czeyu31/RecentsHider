@@ -15,6 +15,8 @@ class DshApplication : Application() {
         AppLogger.init(this)
         SilentApkInstaller.appContext = this
         AppLogger.i("DshApplication onCreate")
+        // 后台修剪缓存，防止文件传输/安装等临时副本长期堆积
+        Thread { CacheMaintenance.trim(this) }.start()
         Unit
     }
 }

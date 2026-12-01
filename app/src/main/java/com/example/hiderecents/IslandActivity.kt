@@ -85,7 +85,7 @@ class IslandActivity : DshActivity() {
                 rightText = "46.2℃",
                 chip = "46.2℃",
                 progressPct = 62,
-                heart = false,
+                kind = IslandStandard.Kind.TEMP,
                 overThreshold = true,
                 contentIntent = IslandPublish.intentFor(this, TempActivity::class.java, requestCode = 30),
             )

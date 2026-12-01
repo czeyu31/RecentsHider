@@ -44,6 +44,14 @@ object IslandStandard {
      */
     const val ID_HEART = 1_000_001
     const val ID_TEMP = 1_000_002
+    const val ID_TRANSFER = 1_000_003
+
+    /** 岛上条目的类型：决定小图标、锁屏文案，以及从 IslandSettings 取哪一组图案/颜色/进度开关。 */
+    enum class Kind(val id: Int, val smallIcon: Int, val lockText: String) {
+        HEART(ID_HEART, R.drawable.ic_heart, "心率监控中"),
+        TEMP(ID_TEMP, R.drawable.ic_thermo, "温度监控中"),
+        TRANSFER(ID_TRANSFER, R.drawable.ic_transfer, "文件传输中"),
+    }
 
     /** 两次发布的最小间隔下限；实际间隔取设置里的「更新节流」 */
     private const val MIN_GAP_MS = 600L
@@ -81,6 +89,8 @@ object IslandStandard {
         var refresher: Runnable? = null
         /** 上一次发布的内容，退到后台时照它重发一帧 */
         var lastReq: Req? = null
+        /** 已挂着一个延迟重发，避免高频 post 时延迟任务无限叠加把内存堆爆 */
+        var pendingApply = false
     }
 
     private val slots = ConcurrentHashMap<Int, Slot>()
@@ -120,7 +130,7 @@ object IslandStandard {
         val rightText: String,
         val chip: String,
         val progressPct: Int,
-        val heart: Boolean,
+        val kind: Kind,
         val sinceMs: Long?,
         val overThreshold: Boolean,
         val contentIntent: PendingIntent?,
@@ -142,7 +152,7 @@ object IslandStandard {
             append(rightText).append('\u0001')
             append(chip).append('\u0001')
             append(progressPct).append('\u0001')
-            append(heart).append('\u0001')
+            append(kind.name).append('\u0001')
             append(sinceMs).append('\u0001')
             append(overThreshold).append('\u0001')
             append(order).append('\u0001')
@@ -170,7 +180,7 @@ object IslandStandard {
         rightText: String,
         chip: String,
         progressPct: Int,
-        heart: Boolean,
+        kind: Kind,
         sinceMs: Long? = null,
         overThreshold: Boolean = false,
         contentIntent: PendingIntent? = null,
@@ -188,16 +198,28 @@ object IslandStandard {
             rightText = rightText,
             chip = chip.take(CHIP_MAX),
             progressPct = progressPct,
-            heart = heart,
+            kind = kind,
             sinceMs = sinceMs,
             overThreshold = overThreshold,
             contentIntent = contentIntent,
             actions = actions,
             order = order,
             priority = priority,
-            artId = if (heart) IslandSettings.heartArt else IslandSettings.tempArt,
-            tintId = if (heart) IslandSettings.heartTint else IslandSettings.tempTint,
-            showProgress = if (heart) IslandSettings.heartProgress else IslandSettings.tempProgress,
+            artId = when (kind) {
+                Kind.HEART -> IslandSettings.heartArt
+                Kind.TEMP -> IslandSettings.tempArt
+                Kind.TRANSFER -> IslandSettings.transferArt
+            },
+            tintId = when (kind) {
+                Kind.HEART -> IslandSettings.heartTint
+                Kind.TEMP -> IslandSettings.tempTint
+                Kind.TRANSFER -> IslandSettings.transferTint
+            },
+            showProgress = when (kind) {
+                Kind.HEART -> IslandSettings.heartProgress
+                Kind.TEMP -> IslandSettings.tempProgress
+                Kind.TRANSFER -> IslandSettings.transferProgress
+            },
         )
         handler.post { apply(ctx, req) }
     }
@@ -236,10 +258,12 @@ object IslandStandard {
         if (IslandSettings.mode != "std") return
         repost(context, ID_HEART)
         repost(context, ID_TEMP)
+        repost(context, ID_TRANSFER)
     }
 
     private fun apply(ctx: Context, req: Req) {
         val slot = slots.getOrPut(req.id) { Slot() }
+        slot.lastReq = req
         val promote = probe(ctx)
         val xiaomi = XiaomiFocusGate.allowed(ctx)
         if (!promote && !xiaomi) {
@@ -258,7 +282,14 @@ object IslandStandard {
         val gap = IslandSettings.updateIntervalMs.coerceIn(MIN_GAP_MS, 30_000L)
         val wait = (slot.at + gap - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
         if (wait > 0L) {
-            handler.postDelayed({ apply(ctx, req) }, wait)
+            // 合并：同一 id 只保留一个待重发，避免高频调用时延迟任务指数级堆积
+            if (!slot.pendingApply) {
+                slot.pendingApply = true
+                handler.postDelayed({
+                    slot.pendingApply = false
+                    slots[req.id]?.lastReq?.let { apply(ctx, it) }
+                }, wait)
+            }
             return
         }
 
@@ -295,8 +326,12 @@ object IslandStandard {
     @Suppress("NewApi")
     private fun postNow(ctx: Context, req: Req, xiaomi: Boolean) {
         ensureChannel(ctx)
-        val iconRes = if (req.heart) R.drawable.ic_heart else R.drawable.ic_thermo
-        val picKey = if (req.heart) IslandPublish.PIC_HEART else IslandPublish.PIC_TEMP
+        val iconRes = req.kind.smallIcon
+        val picKey = when (req.kind) {
+            Kind.HEART -> IslandPublish.PIC_HEART
+            Kind.TEMP -> IslandPublish.PIC_TEMP
+            Kind.TRANSFER -> IslandPublish.PIC_TRANSFER
+        }
         val accent = IslandArt.tintColor(ctx, req.tintId)
         val art = IslandArt.bitmap(ctx, req.artId, artPx(ctx), req.tintId)
 
@@ -325,13 +360,30 @@ object IslandStandard {
         if (Build.VERSION.SDK_INT >= SDK_PROMOTED) {
             // 关掉进度条时干脆不设 ProgressStyle：岛上只留图标、文字和计时
             if (req.showProgress) {
-                // 岛上用一段来回滑的动画（不确定进度），心率温度都一样。
-                // 按百分比填充是通知栏那种静态样式，别混到岛上来。
-                builder.setStyle(
-                    Notification.ProgressStyle()
-                        .setProgressSegments(segments)
-                        .setProgressIndeterminate(true),
-                )
+                if (req.kind == Kind.TRANSFER) {
+                    // 文件传输有确切总量：Segment 的 length 是「占整条百分比」，
+                    // 单段 length=1 只有 1% 宽（看起来就是空的），所以用「已传 + 未传」两段拼出真实填充
+                    val p = req.progressPct.coerceIn(0, 100)
+                    val segs = ArrayList<Notification.ProgressStyle.Segment>(2)
+                    if (p > 0) segs += Notification.ProgressStyle.Segment(p).setColor(accent)
+                    if (p < 100) {
+                        segs += Notification.ProgressStyle.Segment(100 - p)
+                            .setColor(android.graphics.Color.TRANSPARENT)
+                    }
+                    if (segs.isEmpty()) segs += Notification.ProgressStyle.Segment(100).setColor(accent)
+                    builder.setStyle(
+                        Notification.ProgressStyle()
+                            .setProgressSegments(segs)
+                            .setProgress(p),
+                    )
+                } else {
+                    // 心率/温度没有总量：保持来回滑的不确定动画
+                    builder.setStyle(
+                        Notification.ProgressStyle()
+                            .setProgressSegments(segments)
+                            .setProgressIndeterminate(true),
+                    )
+                }
             }
             builder.setShortCriticalText(req.chip)
         } else if (req.showProgress && req.progressPct >= 0) {
@@ -374,7 +426,7 @@ object IslandStandard {
             .setSmallIcon(iconRes)
             .setColor(accent)
             .setContentTitle(ctx.getString(R.string.app_name))
-            .setContentText(if (req.heart) "心率监控中" else "温度监控中")
+            .setContentText(req.kind.lockText)
             .setOngoing(true)
             .setShowWhen(false)
             .build()
